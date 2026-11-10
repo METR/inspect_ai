@@ -30,10 +30,11 @@ from anthropic import (
     AsyncAnthropicBedrock,
     AsyncAnthropicFoundry,
     AsyncAnthropicVertex,
+    AsyncStream,
     BadRequestError,
     NotGiven,
 )
-from anthropic.lib.streaming import AsyncMessageStream
+from anthropic.lib.streaming._messages import accumulate_event
 from anthropic.types import (
     AssistantMessageParam,
     Base64PDFSourceParam,
@@ -52,7 +53,9 @@ from anthropic.types import (
     MessageContentParam,
     MessageParam,
     OutputConfigParam,
+    ParsedMessage,
     PlainTextSourceParam,
+    RawMessageStreamEvent,
     RedactedThinkingBlock,
     RedactedThinkingBlockParam,
     ServerToolUseBlock,
@@ -1477,9 +1480,12 @@ class AnthropicAPI(ModelAPI):
                     )
                 head_message = await self._batcher.generate_for_request(request)
             elif streaming:
-                async with self.client.messages.stream(
-                    **request, timeout=self._generate_timeout(request, True)
-                ) as stream:
+                stream = await self.client.messages.create(
+                    **request,
+                    stream=True,
+                    timeout=self._generate_timeout(request, True),
+                )
+                async with stream:
                     head_message, _ = await _capture_compaction_from_stream(
                         stream, progress
                     )
@@ -5594,7 +5600,7 @@ def _strip_reasoning(message: ChatMessageAssistant) -> ChatMessageAssistant:
 
 
 async def _capture_compaction_from_stream(
-    stream: AsyncMessageStream,
+    stream: AsyncStream[RawMessageStreamEvent],
     progress: _RequestProgress | None = None,
 ) -> tuple[Message, str | None]:
     """Consume a streaming response and capture content the SDK drops.
@@ -5604,11 +5610,12 @@ async def _capture_compaction_from_stream(
     streaming events, captures any compaction_delta content, and returns the
     final message with the compaction content properly set.
 
-    It also captures the code execution `container` from the message_delta
-    event, which the SDK likewise drops (see the WORKAROUND comment below).
+    It accumulates raw events with the SDK's own accumulator because
+    `messages.stream()` also builds an unused wrapper object per delta, which
+    roughly doubles the stream's CPU cost.
 
     Args:
-        stream: The Anthropic AsyncMessageStream from messages.stream().
+        stream: The raw event stream from messages.create(stream=True).
         progress: Updated with the output and message snapshot received so
             far, so that a caller can read them when the stream raises.
 
@@ -5625,6 +5632,8 @@ async def _capture_compaction_from_stream(
     # tool_use blocks by content index, so input_json_delta fragments can be
     # attributed to their call id / function when reported as stream deltas
     tool_blocks: dict[int, Any] = {}
+    snapshot: ParsedMessage[None] | None = None
+    json_bufs: dict[int, bytes] = {}
 
     report_model_stream_start()
 
@@ -5635,7 +5644,12 @@ async def _capture_compaction_from_stream(
     # Iterate through all streaming events to capture compaction_delta content
     async for event in stream:
         saw_event = True
-        _record_stream_progress(stream, event, progress)
+        # as messages.stream() does: events before message_start aren't accumulated
+        if snapshot is not None or event.type == "message_start":
+            snapshot = accumulate_event(
+                event=event, current_snapshot=snapshot, json_bufs=json_bufs
+            )
+        _record_stream_progress(snapshot, event, progress)
         # WORKAROUND for an Anthropic python SDK bug: the non-beta stream
         # accumulator drops `message_delta.container`, so the final snapshot
         # always reports container=None even though the wire delivered the id
@@ -5701,7 +5715,9 @@ async def _capture_compaction_from_stream(
         )
 
     # Get the final message snapshot
-    message = stream.current_message_snapshot
+    if snapshot is None:
+        raise RuntimeError("Anthropic stream ended before message_start")
+    message = snapshot
     # WORKAROUND (see above): patch the container the SDK snapshot dropped
     if message.container is None and container is not None:
         message.container = container
@@ -5720,7 +5736,7 @@ async def _capture_compaction_from_stream(
 
 
 def _record_stream_progress(
-    stream: AsyncMessageStream, event: Any, progress: _RequestProgress
+    snapshot: Message | None, event: Any, progress: _RequestProgress
 ) -> None:
     """Record the output, message snapshot and usage iterations a stream event delivered.
 
@@ -5732,9 +5748,9 @@ def _record_stream_progress(
     elif event.type == "message_delta":
         usage = getattr(event, "usage", None)
         progress.iterations = getattr(usage, "iterations", None) or progress.iterations
-    # the SDK keeps a snapshot from `message_start` on
-    if event.type == "message_start" or progress.message is not None:
-        progress.message = stream.current_message_snapshot
+    # there is a snapshot from `message_start` on
+    if snapshot is not None:
+        progress.message = snapshot
         if event.type in ("message_start", "message_delta"):
             progress.usage_model = _message_handoffs(progress.message)[1]
 

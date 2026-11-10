@@ -1736,6 +1736,11 @@ def _share_anthropic_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         return current["snapshot"]
 
     monkeypatch.setattr(messages_module, "accumulate_event", shared)
+    # METR fork: the provider accumulates the raw events itself, through its
+    # own reference to the SDK's accumulator
+    import inspect_ai.model._providers.anthropic as provider_module
+
+    monkeypatch.setattr(provider_module, "accumulate_event", shared)
 
 
 @skip_if_trio

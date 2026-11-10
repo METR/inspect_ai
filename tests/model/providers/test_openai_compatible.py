@@ -11,6 +11,7 @@ from openai import (
     LengthFinishReasonError,
 )
 from openai.types.chat import ChatCompletionChunk
+from test_helpers.openai_request import sent_request
 from test_helpers.utils import (
     skip_if_no_openai,
     skip_if_no_together,
@@ -1191,7 +1192,7 @@ async def test_stream_receipts_isolated_across_concurrent_and_cancelled_requests
     }
 
     async def fake_create(**kwargs: Any) -> _ScriptedChunkStream:
-        return streams[kwargs["messages"][0]["content"]]
+        return streams[sent_request(kwargs)["messages"][0]["content"]]
 
     monkeypatch.setattr(api.client.chat.completions, "create", fake_create)
 

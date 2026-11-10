@@ -9,6 +9,7 @@ import pytest
 from openai._models import construct_type
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
+from test_helpers.openai_request import walked_request
 from test_helpers.utils import skip_if_no_openrouter
 
 from inspect_ai._util.citation import UrlCitation
@@ -184,7 +185,7 @@ async def _generate(
     assert isinstance(result, tuple)
     output, _ = result
     assert isinstance(output, ModelOutput)
-    return output, dict(create.call_args.kwargs)
+    return output, walked_request(create.call_args.kwargs)
 
 
 def test_resolve_tools_sends_server_tool_with_parameters() -> None:
@@ -794,7 +795,7 @@ async def test_request_without_web_search_after_search_uses_chat_completions(
     assert isinstance(output, ModelOutput)
     assert output.message.text == "Summary."
     responses_create.assert_not_called()
-    messages = chat_create.call_args.kwargs["messages"]
+    messages = walked_request(chat_create.call_args.kwargs)["messages"]
     assert "It was released." in json.dumps(messages)
 
 
