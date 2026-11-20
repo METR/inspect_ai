@@ -5233,3 +5233,23 @@ def test_eval_set_ignores_logs_in_excluded_dirs(
     assert success
     # the task ran: its log is its own, not the completed one in artifacts/
     assert [Path(log.location).parent.name for log in logs] == ["set"]
+
+
+def test_list_all_eval_logs_accepts_an_s3a_log_dir(mock_s3: None) -> None:
+    source = next(Path("tests/log/test_list_logs").glob("*.eval"))
+    write_eval_log(read_eval_log(source.as_posix()), "s3://test-bucket/a/run.eval")
+    # the listing names its files `s3://`, and both name one dir
+    assert len(list_all_eval_logs("s3a://test-bucket/a")) == 1
+
+
+def test_list_all_eval_logs_leaves_shard_logs_out_of_a_given_listing(
+    tmp_path: Path,
+) -> None:
+    source = next(Path("tests/log/test_list_logs").glob("*.eval"))
+    for name in ("run.eval", "run.shards/0/shard.eval"):
+        write_eval_log(read_eval_log(source.as_posix()), str(tmp_path / name))
+    # as eval_set() hands over the listing it already made
+    listed = list_eval_logs(str(tmp_path))
+    assert len(listed) == 2
+    [log] = list_all_eval_logs(str(tmp_path), log_files=listed)
+    assert basename(log.info.name) == "run.eval"

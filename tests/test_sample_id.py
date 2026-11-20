@@ -280,6 +280,26 @@ def test_slice_dataset_empty_sample_id_selects_nothing() -> None:
     assert len(slice_dataset(dataset, None, [], dynamic=True)) == 0
 
 
+def test_slice_dataset_matches_escaped_ids_as_themselves(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dataset = MemoryDataset([Sample(id=i, input="a") for i in ["*", "s?", "[s]", "s"]])
+    selected = slice_dataset(dataset, None, ["[*]", "s[?]", "[[]s]"])
+    assert [sample.id for sample in selected] == ["*", "s?", "[s]"]
+    assert "not found" not in caplog.text
+
+
+def test_sample_id_escaped_selector_matches_an_id_equal_to_it() -> None:
+    # as any selector does, so capture keeps a task with both ids whole
+    matcher = sample_id_filter("a[*]")
+    assert [id for id in ("a*", "a[*]", "ab") if matcher.matches(id)] == ["a*", "a[*]"]
+
+
+def test_sample_id_filter_without_selectors_matches_nothing() -> None:
+    # nor normalises the id, which `int` refuses for "²"
+    assert not sample_id_filter([]).matches("²")
+
+
 def test_sample_id_with_colon_runs_exactly_that_sample() -> None:
     task = Task(
         name="exploit_gym",

@@ -1,4 +1,5 @@
 import os
+import re
 import reprlib
 from copy import deepcopy
 from fnmatch import fnmatch
@@ -63,6 +64,51 @@ class SampleIdMatcher(NamedTuple):
     patterns: list[str]
 
 
+def _has_wildcard(pattern: str) -> bool:
+    return any(char in pattern for char in "*?[")
+
+
+_ESCAPED = re.compile(r"\[([*?\[])\]")
+
+
+def _literal(pattern: str) -> str | None:
+    """The one id `pattern` matches as a glob, when its only wildcards are escaped (`[*]`)."""
+    if _has_wildcard(_ESCAPED.sub("", pattern)):
+        return None
+    return _ESCAPED.sub(r"\1", pattern)
+
+
+class _Patterns(NamedTuple):
+    """Normalised patterns by how an id matches them (see `sample_id_filter`).
+
+    A pattern matching one id is looked up, not fnmatch-ed against every sample.
+    """
+
+    exact: frozenset[str]
+    """Patterns without a wildcard, case-normalised as `fnmatch` compares them: the normalised id is one of them."""
+
+    globs: frozenset[str]
+    """Patterns with a wildcard: an id equal to one matches it before it is read as a glob."""
+
+    escaped: frozenset[str]
+    """The ids that globs whose wildcards are all escaped match, case-normalised: the visible id is one of them."""
+
+    wildcards: list[str]
+    """The other globs, each fnmatch-ed against the visible id."""
+
+
+def _patterns(patterns: list[str]) -> _Patterns:
+    globs = {pat: _literal(pat) for pat in patterns if _has_wildcard(pat)}
+    return _Patterns(
+        exact=frozenset(os.path.normcase(pat) for pat in patterns if pat not in globs),
+        globs=frozenset(globs),
+        escaped=frozenset(
+            os.path.normcase(lit) for lit in globs.values() if lit is not None
+        ),
+        wildcards=[pat for pat, lit in globs.items() if lit is None],
+    )
+
+
 def sample_id_filter(
     sample_id: str | int | list[str] | list[int] | list[str | int],
 ) -> SampleIdMatcher:
@@ -76,19 +122,42 @@ def sample_id_filter(
     """
     sample_ids = sample_id if isinstance(sample_id, list) else [sample_id]
     patterns = [normalise_sample_id(id) for id in sample_ids]
+    kinds = _patterns(patterns)
 
     def matches(id: str | int | None) -> bool:
-        for pat in patterns:
-            if normalise_sample_id(id) == pat:
-                return True
-            if any(char in pat for char in "*?["):
-                if fnmatch(str(id), pat):
-                    return True
-            elif fnmatch(normalise_sample_id(id), pat):
-                return True
-        return False
+        if not patterns:
+            return False
+        normalised = normalise_sample_id(id)
+        visible = str(id)
+        return (
+            os.path.normcase(normalised) in kinds.exact
+            or normalised in kinds.globs
+            or os.path.normcase(visible) in kinds.escaped
+            or any(fnmatch(visible, pat) for pat in kinds.wildcards)
+        )
 
     return SampleIdMatcher(matches, patterns)
+
+
+def _unmatched(
+    selectors: list[str] | list[int] | list[str | int],
+    ids: list[str | int | None],
+) -> list[str | int]:
+    """The `selectors` that match none of `ids`, as `sample_id_filter` matches them."""
+    normalised = {normalise_sample_id(id) for id in ids}
+    folded = {os.path.normcase(id) for id in normalised}
+    visible = {os.path.normcase(str(id)) for id in ids}
+    unmatched: list[str | int] = []
+    for selector in selectors:
+        kinds = _patterns([normalise_sample_id(selector)])
+        if (
+            kinds.exact.isdisjoint(folded)
+            and kinds.globs.isdisjoint(normalised)
+            and kinds.escaped.isdisjoint(visible)
+            and not any(fnmatch(id, pat) for pat in kinds.wildcards for id in visible)
+        ):
+            unmatched.append(selector)
+    return unmatched
 
 
 def resolve_task_sample_ids(
@@ -190,13 +259,11 @@ def slice_dataset(
         # validate all the sample ids and warn if they aren't in the dataset
         selectors = sample_id if isinstance(sample_id, list) else [sample_id]
         if not dynamic:
-            for selector in selectors:
-                selector_matcher = sample_id_filter(selector)
-                if not any(selector_matcher.matches(sample.id) for sample in dataset):
-                    warn_once(
-                        logger,
-                        f"sample id '{selector}' not found in dataset '{dataset.name}'.",
-                    )
+            for selector in _unmatched(selectors, [sample.id for sample in dataset]):
+                warn_once(
+                    logger,
+                    f"sample id '{selector}' not found in dataset '{dataset.name}'.",
+                )
 
         # filter the dataset
         filtered = dataset.filter(lambda sample: matcher.matches(sample.id))
