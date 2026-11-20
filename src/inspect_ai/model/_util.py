@@ -69,24 +69,59 @@ def resolve_model(model: str | Model | None) -> Model | None:
 
 
 def resolve_model_costs(
-    resolved_tasks: list[ResolvedTask], cost_limit: float | None
+    resolved_tasks: list[ResolvedTask],
+    cost_limit: float | None,
+    spend_cap: bool = False,
 ) -> None:
-    """Require cost data for each task's own model when the task has a cost limit.
+    """Require cost data for the models of tasks that limit cost.
 
-    Model-role models are not checked: a role may serve only calls made with
-    cost suspended (an approver, a sentinel monitor), which need no price,
-    and this check cannot tell how a role will be used. An unsuspended call
-    to an unpriced model under a cost limit is refused when it is made
-    (`UnmeteredCallError`).
+    Under a cost limit only each task's own model is checked. Model-role
+    models are not: a role may serve only calls made with cost suspended (an
+    approver, a sentinel monitor), which need no price, and this check cannot
+    tell how a role will be used. An unsuspended call to an unpriced model
+    under a cost limit is refused when it is made (`UnmeteredCallError`).
+
+    Under an eval-set spend cap every model of every task is checked, role
+    models included. A model whose provider reports each call's charge needs
+    no cost data for the cap.
+
+    Args:
+        resolved_tasks: Tasks about to run.
+        cost_limit: Eval-level sample cost limit (a task's own applies otherwise).
+        spend_cap: Whether an eval-set spend cap is active.
 
     Raises:
         PrerequisiteError: If a task under a cost limit has a model with no
-            cost data.
+            cost data, or a task under a spend cap has a model with neither
+            cost data nor a provider that reports its charges.
     """
     for task in resolved_tasks:
         task_cost_limit = cost_limit if cost_limit is not None else task.task.cost_limit
-        if task_cost_limit is None:
+        if task_cost_limit is not None:
+            message = unpriced_model_message(task.model)
+            if message is not None:
+                raise PrerequisiteError(message)
+        if not spend_cap:
             continue
-        message = unpriced_model_message(task.model)
-        if message is not None:
-            raise PrerequisiteError(message)
+
+        models: set[Model] = {task.model}
+        if task.model_roles:
+            for role_models in task.model_roles.values():
+                models.update(
+                    role_models if isinstance(role_models, list) else [role_models]
+                )
+
+        missing: list[str] = []
+        for model in models:
+            if unpriced_model_message(model) is None:
+                continue
+            if not model.api.reports_cost():
+                missing.append(f"{model}")
+
+        if missing:
+            raise PrerequisiteError(
+                "spend_cap requires cost data for all models. "
+                f"Missing cost data for: {', '.join(missing)}. "
+                "Use set_model_cost() or --model-cost-config to "
+                "configure pricing."
+            )
