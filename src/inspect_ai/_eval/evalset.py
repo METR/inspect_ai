@@ -167,6 +167,7 @@ from .eval_set_selection import (
     read_eval_set_selection,
 )
 from .loader import resolve_task_args, shuffle_requested, solver_from_spec
+from .spend_cap import SpendCap, spend_cap_scope, validate_spend_cap
 from .task import Epochs
 from .task.resolved import ResolvedTask, resolved_task_names
 from .task.sample_source import HANDLE_DATASET_NAME
@@ -415,6 +416,7 @@ def eval_set(
     sentinel_proxy: SentinelProxy | None = None,
     tamper_evident_store: str | None = None,
     sentinel_endpoints: SentinelEndpoints | None = None,
+    spend_cap: float | None = None,
     **kwargs: Unpack[GenerateConfigArgs],
 ) -> tuple[bool, list[EvalLog]]:
     r"""Evaluate a set of tasks.
@@ -596,6 +598,12 @@ def eval_set(
         tamper_evident_store: URL of the tamper-evident store (`s3://bucket/prefix`, or `http(s)://host:port/store` with a token in `INSPECT_TAMPER_EVIDENT_TOKEN`). Each sample writes its events there as it runs. Unset (the default) turns tamper-evident logs off. Experimental: not yet a stable API; may change without notice.
         sentinel_endpoints: Named HTTP endpoints the sentinel's monitors may call with `context.host.fetch()` (requires the `inspect_sentinel` package). Experimental: not yet a stable API; may change without notice.
             A YAML or JSON file's path, or a mapping of names to a URL, an `inspect_sentinel.SentinelEndpoint` or a dictionary of an endpoint's fields. Merged over the task's endpoints by name. Write a credential as `${NAME}`, which is read from the environment. Defaults to no endpoints.
+        spend_cap: Limit on total model spend (in dollars) across the eval set,
+            including retries and resumes. Cancels unfinished work without
+            scoring. Calls already in flight can exceed the cap. Requires cost
+            data for every task and role model, via set_model_cost() or
+            `model_cost_config`; other models that task code calls are
+            uncounted when they have none.
         **kwargs: Model generation options.
 
     Returns:
@@ -660,6 +668,7 @@ def eval_set(
     # of them is an attempt this process ran and knows has ended, which is what
     # lets the retry-cleanup sweep remove it (see latest_completed_task_eval_logs)
     run_ids: set[str] = set()
+    spend: SpendCap | None = None
 
     def run_eval(
         eval_set_id: str,
@@ -777,11 +786,17 @@ def eval_set(
         # check for cancelled: a cancelled log, or a requested task with no
         # log (it was still queued when the run was cancelled). A task whose
         # retry an operator abandoned in an earlier pass is ended with no log
-        # and no attempt; that is not a cancellation of the run.
+        # and no attempt; that is not a cancellation of the run. Neither is a
+        # task still queued when the spend cap was reached: the cap ends the
+        # set and reports it as not successful.
         returned = {log.eval.task_id for log in results}
-        if evals_cancelled(results) or any(
-            task.id not in returned and not task_retry_abandoned(task.id)
-            for task in tasks
+        capped = spend is not None and spend.tripped
+        if evals_cancelled(results) or (
+            not capped
+            and any(
+                task.id not in returned and not task_retry_abandoned(task.id)
+                for task in tasks
+            )
         ):
             raise KeyboardInterrupt
 
@@ -793,6 +808,13 @@ def eval_set(
     # are never active at once.
     capture_path = eval_set_capture_requested()
     selection_path = eval_set_selection_requested()
+    if spend_cap is not None:
+        validate_spend_cap(spend_cap)
+        if selection_path is not None:
+            raise PrerequisiteError(
+                "spend_cap is not supported with eval-set selection workers; "
+                "a shared cap across processes requires external accounting."
+            )
     if capture_path is not None and selection_path is not None:
         raise PrerequisiteError(
             f"{INSPECT_EVAL_SET_CAPTURE} and {INSPECT_EVAL_SET_SELECTION} "
@@ -842,6 +864,8 @@ def eval_set(
         # that with is the capture's top-level `scan` field, not this bool).
         scanners=scanner is not None,
     )
+    if spend_cap is not None:
+        definition_options["spend_cap"] = spend_cap
 
     # a runner may override how this run is operated, run-wide (read in capture
     # mode too, so the manifest describes the run that actually happens) and
@@ -1017,6 +1041,9 @@ def eval_set(
         with file(capture_path, mode="wb") as f:
             f.write(to_json_safe(capture))
         raise SystemExit(0)
+
+    if spend_cap is not None:
+        spend = SpendCap(spend_cap, log_dir)
 
     # ensure log_dir
     fs = filesystem(log_dir)
@@ -1379,7 +1406,11 @@ def eval_set(
 
     # create retry policy
     retry = Retrying(
-        retry=retry_if_not_result(all_evals_succeeded),
+        retry=retry_if_not_result(
+            lambda logs: (
+                all_evals_succeeded(logs) or (spend is not None and spend.tripped)
+            )
+        ),
         retry_error_callback=return_last_value,
         reraise=True,
         stop=stop_after_attempt(num_retry_attempts),
@@ -1404,12 +1435,13 @@ def eval_set(
             # emit start event
             run_coroutine(emit_eval_set_start(eval_set_id, log_dir))
 
-            if retry_immediate:
-                # retry handled by eval
-                results = try_eval()
-            else:
-                # execute w/ retry
-                results = retry(try_eval)
+            with spend_cap_scope(spend):
+                if retry_immediate:
+                    # retry handled by eval
+                    results = try_eval()
+                else:
+                    # execute w/ retry
+                    results = retry(try_eval)
 
             # final sweep to remove failed log files
             if retry_cleanup:
@@ -1428,7 +1460,9 @@ def eval_set(
             )
 
         # report final status
-        success = all_evals_succeeded(results)
+        success = all_evals_succeeded(results) and not (
+            spend is not None and spend.tripped
+        )
         if success:
             msg = status_msg(f"Completed all tasks in '{log_dir}' successfully")
         else:
