@@ -708,6 +708,15 @@ shard, not a transfer through the client.
 
 ### Eval-set integration
 
+> **Fork note.** Until Inspect 0.3.292 (UKGovernmentBEIS/inspect_ai#6602),
+> this section had `eval_set()` merge an incomplete set at startup and resume
+> the merged log as an ordinary whole run. Upstream now completes the set by
+> retrying each incomplete shard instead, as described below. This fork still
+> supports resuming the merged log whole through a selection's `resume`,
+> which Hawk uses; see
+> `test_eval_set_selection_resumes_an_incomplete_merged_log_whole` in
+> `tests/test_eval_set_selection.py`.
+
 `eval_set()` does not merge shards (decision: Ransom with JJ Allaire,
 2026-11-18). No current caller needs a merge at startup, and a retry at
 startup would run samples outside a launcher's per-instance placement. A
