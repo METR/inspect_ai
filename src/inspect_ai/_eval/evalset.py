@@ -416,6 +416,7 @@ def eval_set(
     sentinel_proxy: SentinelProxy | None = None,
     tamper_evident_store: str | None = None,
     sentinel_endpoints: SentinelEndpoints | None = None,
+    *,
     spend_cap: float | None = None,
     **kwargs: Unpack[GenerateConfigArgs],
 ) -> tuple[bool, list[EvalLog]]:
