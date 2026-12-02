@@ -130,6 +130,12 @@ class _CheckpointerSetup(AbstractAsyncContextManager[Checkpointer]):
         # open. Gates ``current()`` so a borrowed session isn't handed out
         # (and fired through) after the scope — and its span machinery — closes.
         self._entered = False
+        # Unlike ``_entered``, never reset: the task runner asks after the fact.
+        self._was_entered = False
+
+    @property
+    def was_entered(self) -> bool:
+        return self._was_entered
 
     async def __aenter__(self) -> Checkpointer:
         if self._cached is not None:
@@ -142,6 +148,8 @@ class _CheckpointerSetup(AbstractAsyncContextManager[Checkpointer]):
             epoch=self._epoch,
             resume_checkpoint=self._resume_checkpoint,
         )
+        # restored: a limit the restored usage already exceeds raises below
+        self._was_entered = True
         if result.host.assistant_internal is not None:
             init_sample_assistant_internal(result.host.assistant_internal)
         if result.host.sample_runtime is not None:
@@ -322,6 +330,12 @@ class _EnteredCheckpointer:
         if self._resume_checkpoint is None:
             return "initial"
         return self._resume_checkpoint.attempt
+
+    @property
+    def resume_origin(self) -> Literal["retry", "source"] | None:
+        if self._resume_checkpoint is None:
+            return None
+        return self._resume_checkpoint.origin
 
     @property
     def restored(self) -> ResumeReport | None:
