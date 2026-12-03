@@ -9,8 +9,8 @@ from pydantic import JsonValue
 
 from inspect_ai._util.content import ContentImage, ContentText
 from inspect_ai.event._model import ModelEvent
-from inspect_ai.event._pool_index import _BUCKET_CONTENT_LIMIT
-from inspect_ai.log import (
+from inspect_ai.event._pool_index import (
+    _BUCKET_CONTENT_LIMIT,
     CallPoolIndex,
     MessagePoolIndex,
     condense_model_event_with_indices,
