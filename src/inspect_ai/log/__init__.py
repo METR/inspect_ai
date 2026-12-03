@@ -12,6 +12,7 @@ from ._condense import (
     condense_events,
     condense_sample,
     expand_events,
+    resolve_event_calls,
     resolve_sample_attachments,
 )
 from ._config_update import (
@@ -170,6 +171,7 @@ __all__ = [
     "MessagePoolIndex",
     "EventsData",
     "expand_events",
+    "resolve_event_calls",
     "resolve_sample_attachments",
     "resolve_sample_events_data",
     "write_eval_log",
