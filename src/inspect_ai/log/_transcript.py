@@ -1290,31 +1290,30 @@ class Transcript:
             copied_events.append(event)
         return copied_events
 
-    def subscribe(self, callback: Callable[[Event], None]) -> Callable[[], None]:
-        """Subscribe to events as they are recorded in the transcript.
+    def subscribe_store(
+        self, callback: Callable[[Event, Mapping[str, str]], None]
+    ) -> Callable[[], None]:
+        """Subscribe to events as they are recorded, with each model call as the transcript stores it.
 
         The callback runs synchronously, in the task that records the event,
-        each time an event is added or updated. For a `ModelEvent` it runs
-        before `call` is replaced by a condensed copy (long strings moved into
-        `attachments`), so a callback that receives a newly set `call` sees
-        the request and response as recorded by the provider (media data may
-        already be removed); keep a reference to `event.call` during the
-        callback to retain that form, since later notifications of the same
-        event carry the condensed copy. `call` is `None` when `log_model_api`
-        drops it: by default this happens for successful calls after the
-        first few per model (`log_model_api=True` keeps every call). For
-        events restored from a checkpoint, `call` is delivered already
-        condensed. The event is owned by the transcript: a callback
-        may read it and retain references, but must not mutate it. A callback
+        each time an event is added or updated. A model event's `call` is
+        condensed: its long strings are `attachment://` references, and text
+        that only looks like a reference is stored as an attachment of its
+        own, so `resolve_event_calls([event], attachments)` returns the call
+        as the provider recorded it. Every other field is raw. The mapping
+        holds the attachments the call references, except ones released since
+        an earlier notification of the same call gave them. The event is
+        owned by the transcript: a callback must not mutate it. A callback
         that raises is logged and does not affect other subscribers.
 
         Args:
-            callback: Function called with each recorded event.
+            callback: Function called with each recorded event and the
+                attachments its call references.
 
         Returns:
             Function that removes the subscription (safe to call more than once).
         """
-        return self._subscribe(callback)
+        return self._subscribe_store(callback)
 
     def _subscribe(self, event_logger: Callable[[Event], None]) -> Callable[[], None]:
         return self._add_subscription(
