@@ -1,12 +1,18 @@
 from inspect_ai._sentinel._config import SentinelConfig, SentinelEntry
 from inspect_ai._util.deprecation import relocated_module_attribute
 from inspect_ai._util.error import EvalError, WriteConflictError
+from inspect_ai.event._pool_index import (
+    CallPoolIndex,
+    MessagePoolIndex,
+    condense_model_event_with_indices,
+)
 
 from ._bundle import bundle_log_dir
 from ._condense import (
     condense_events,
     condense_sample,
     expand_events,
+    resolve_event_calls,
     resolve_sample_attachments,
 )
 from ._config_update import (
@@ -160,8 +166,12 @@ __all__ = [
     "read_eval_log_samples_by_id_async",
     "condense_sample",
     "condense_events",
+    "condense_model_event_with_indices",
+    "CallPoolIndex",
+    "MessagePoolIndex",
     "EventsData",
     "expand_events",
+    "resolve_event_calls",
     "resolve_sample_attachments",
     "resolve_sample_events_data",
     "write_eval_log",

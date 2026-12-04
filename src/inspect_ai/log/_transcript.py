@@ -1290,6 +1290,31 @@ class Transcript:
             copied_events.append(event)
         return copied_events
 
+    def subscribe_store(
+        self, callback: Callable[[Event, Mapping[str, str]], None]
+    ) -> Callable[[], None]:
+        """Subscribe to events as they are recorded, with each model call as the transcript stores it.
+
+        The callback runs synchronously, in the task that records the event,
+        each time an event is added or updated. A model event's `call` is
+        condensed: its long strings are `attachment://` references, and text
+        that only looks like a reference is stored as an attachment of its
+        own, so `resolve_event_calls([event], attachments)` returns the call
+        as the provider recorded it. Every other field is raw. The mapping
+        holds the attachments the call references, except ones released since
+        an earlier notification of the same call gave them. The event is
+        owned by the transcript: a callback must not mutate it. A callback
+        that raises is logged and does not affect other subscribers.
+
+        Args:
+            callback: Function called with each recorded event and the
+                attachments its call references.
+
+        Returns:
+            Function that removes the subscription (safe to call more than once).
+        """
+        return self._subscribe_store(callback)
+
     def _subscribe(self, event_logger: Callable[[Event], None]) -> Callable[[], None]:
         return self._add_subscription(
             self._create_subscription(
