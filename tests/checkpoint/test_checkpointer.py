@@ -1867,7 +1867,12 @@ async def test_resume_for_scoring_over_limit_does_not_raise(tmp_path: Path) -> N
 
 
 async def test_resume_over_limit_raises(tmp_path: Path) -> None:
-    """Normal resume calls check() after restore and raises when already over limit."""
+    """Normal resume calls check() after restore and raises when already over limit.
+
+    The resume event is still recorded, after the limit's own event, and
+    on_resume is not called.
+    """
+    from inspect_ai.event._sample_limit import SampleLimitEvent
     from inspect_ai.model._model_output import ModelUsage
     from inspect_ai.util._limit import (
         LimitExceededError,
@@ -1883,23 +1888,39 @@ async def test_resume_over_limit_raises(tmp_path: Path) -> None:
 
     hydration = _fake_hydration(str(tmp_path / "ckpts"), str(tmp_path / "work"))
     hydration.host.sample_runtime = payload
+    on_resume = AsyncMock(return_value=None)
     setup = _CheckpointerSetup(
-        config=ResolvedCheckpointConfig(trigger=TurnInterval(every=1)),
+        config=ResolvedCheckpointConfig(
+            trigger=TurnInterval(every=1), on_resume=on_resume
+        ),
         log_location=str(tmp_path / "t.eval"),
         sample_id="s",
         epoch=0,
         resume_checkpoint=ResumeCheckpoint(attempt="resume"),
     )
+    recorded = Transcript()
+    init_transcript(recorded)
     with (
         token_limit(10),
         patch(
             "inspect_ai.util._checkpoint.checkpointer_impl.hydrate",
             return_value=hydration,
         ),
+        patch(
+            "inspect_ai.util._checkpoint.checkpointer_impl.sample_state",
+            return_value=MagicMock(),
+        ),
         pytest.raises(LimitExceededError) as exc_info,
     ):
         await setup.__aenter__()
     assert exc_info.value.type == "token"
+    limit, resume = [
+        e for e in recorded.events if isinstance(e, (SampleLimitEvent, InfoEvent))
+    ]
+    assert isinstance(limit, SampleLimitEvent) and limit.type == "token"
+    assert isinstance(resume, InfoEvent) and resume.source == "checkpoint"
+    assert resume.data == {"event": "resume", "attempt": "resume", "report": None}
+    on_resume.assert_not_called()
     setup.close()
 
 
