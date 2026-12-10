@@ -12,10 +12,11 @@ An external runner first enumerates an eval set with
 `INSPECT_EVAL_SET_SELECTION`, naming tasks by the `identifier` values from the
 capture manifest. Because a worker performs no eval-set bookkeeping, many
 workers can write into a single flat log directory concurrently: each writes
-one (atomically replaced) `.eval` file per selected task, and the runner is the
-sole writer of the directory's eval-set metadata. A selection must therefore
-name each task at most once — one task means one log, and two entries for it
-would have the same task id competing for the same file.
+one (atomically replaced) `.eval` file per selected task, or one per attempt
+under `completion="definition"`, and the runner is the sole writer of the
+directory's eval-set metadata. A selection must therefore name each task at
+most once — two entries for it would have the same task id competing for the
+same file.
 
 The definition still calls `eval_set()` — that is what preserves the side
 effects of executing it (registered models, `set_model_info`, dynamically
@@ -84,6 +85,10 @@ definition author's control. The values the definition asked for are recorded
 in the capture manifest's `options`, so a runner can see what it is honouring
 and what is being overridden.
 
+That is `completion="runner"`, the default. Under `completion="definition"`
+(the METR fork's `_FORK_COMPLETION_VERSION`) a worker keeps the definition's
+failure thresholds and retry budget; see `EvalSetSelection.completion`.
+
 Scanning in selection mode is **record-only**: a worker dispatches scanners
 per settled sample and writes scout's per-transcript buffer, but never touches
 the scan directory's lifecycle — no init, no finalize, no orphan cleanup. The
@@ -112,18 +117,28 @@ Schema changes require a version bump and corresponding golden-test updates
 import json
 import os
 from collections import Counter
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from inspect_ai._util.error import PrerequisiteError
 from inspect_ai._util.file import file
 
+from .eval_set_fork_version import (
+    fork_protocol_version,
+    protocol_version_understood,
+)
 from .eval_set_overrides import EvalSetOverrides, validate_eval_set_overrides
 
 INSPECT_EVAL_SET_SELECTION = "INSPECT_EVAL_SET_SELECTION"
 
 EVAL_SET_SELECTION_VERSION = 8
+
+# METR fork: the fork's own additions are numbered above upstream's range (see
+# `eval_set_fork_version`), so the line above stays as upstream has it.
+_UPSTREAM_SELECTION_VERSION = EVAL_SET_SELECTION_VERSION
+_FORK_COMPLETION_VERSION = fork_protocol_version(_UPSTREAM_SELECTION_VERSION, 1)
+EVAL_SET_SELECTION_VERSION = _FORK_COMPLETION_VERSION
 
 
 def eval_set_selection_requested() -> str | None:
@@ -213,6 +228,16 @@ class EvalSetSelection(BaseModel):
     Tasks are still matched to their identifiers with the definition's solver. The logs record `inspect_ai/empty_attempt` as their solver, which is what `zero_samples()` requires of an empty-attempt log. Cannot be combined with `resume`.
     """
 
+    completion: Literal["runner", "definition"] | None = None
+    """Whose failure and retry policy a worker applies (`None` is `"runner"`).
+
+    `"runner"`: the worker forces `fail_on_error=False` and does no task retry; the runner decides from the log what to rerun.
+
+    `"definition"`: the worker keeps `eval_set()`'s failure thresholds (`fail_on_error`, `continue_on_fail`) and retry budget. Retries are immediate and rerun the same task object, so `retry_wait` and `retry_connections` do not apply, and with `retry_immediate=False` there are at most `retry_attempts` attempts in all (at least one); each failed attempt leaves its `error` log. An eval set with `incomplete_action="error"` is refused; a capture's `options` records the value.
+
+    Either way a `resume` log is always resumed, recovered first with the default disposition if it crashed: which logs to resume is the runner's decision, for example from a capture's `log` and `complete`.
+    """
+
 
 # The version each optional field was introduced in. A document may not use a
 # field newer than the version it declares: the declaration is what an older
@@ -228,6 +253,7 @@ _FIELD_MIN_VERSION: dict[str, int] = {
     "overrides": 3,
     "scanners": 7,
     "empty_attempt": 8,
+    "completion": _FORK_COMPLETION_VERSION,
 }
 
 # the same rule for fields of a *task* entry. It needs its own dict rather than
@@ -318,11 +344,14 @@ def read_eval_set_selection(selection_path: str) -> EvalSetSelection:
     # the models forbid extras -- so the mismatch has to be reported as the
     # version problem it is rather than as an unknown field.
     version = _document_version(document)
-    if version is not None and version > EVAL_SET_SELECTION_VERSION:
+    if version is not None and not protocol_version_understood(
+        version, _UPSTREAM_SELECTION_VERSION, EVAL_SET_SELECTION_VERSION
+    ):
         raise PrerequisiteError(
             f"The eval set selection at '{selection_path}' uses schema version "
             f"{version}, but this version of inspect understands at "
-            f"most version {EVAL_SET_SELECTION_VERSION} (upgrade inspect-ai)."
+            f"most version {_UPSTREAM_SELECTION_VERSION}, and the METR fork's "
+            f"versions up to {EVAL_SET_SELECTION_VERSION} (upgrade inspect-ai)."
         )
 
     try:
