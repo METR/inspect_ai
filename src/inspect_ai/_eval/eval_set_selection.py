@@ -89,6 +89,11 @@ That is `completion="runner"`, the default. Under `completion="definition"`
 (the METR fork's `_FORK_COMPLETION_VERSION`) a worker keeps the definition's
 failure thresholds and retry budget; see `EvalSetSelection.completion`.
 
+A worker always serves ACP, its only human channel: on the default owner-only
+socket, or under `acp_transport="definition"` (the METR fork's
+`_FORK_ACP_TRANSPORT_VERSION`) on the transport the definition chose; see
+`EvalSetSelection.acp_transport`.
+
 Scanning in selection mode is **record-only**: a worker dispatches scanners
 per settled sample and writes scout's per-transcript buffer, but never touches
 the scan directory's lifecycle — no init, no finalize, no orphan cleanup. The
@@ -138,7 +143,11 @@ EVAL_SET_SELECTION_VERSION = 8
 # `eval_set_fork_version`), so the line above stays as upstream has it.
 _UPSTREAM_SELECTION_VERSION = EVAL_SET_SELECTION_VERSION
 _FORK_COMPLETION_VERSION = fork_protocol_version(_UPSTREAM_SELECTION_VERSION, 1)
-EVAL_SET_SELECTION_VERSION = _FORK_COMPLETION_VERSION
+# Position 2 stays unused: it was the fork's earlier form of the ACP transport
+# rule, under which every worker kept the definition's transport and the
+# document gained no field.
+_FORK_ACP_TRANSPORT_VERSION = fork_protocol_version(_UPSTREAM_SELECTION_VERSION, 3)
+EVAL_SET_SELECTION_VERSION = _FORK_ACP_TRANSPORT_VERSION
 
 
 def eval_set_selection_requested() -> str | None:
@@ -238,6 +247,14 @@ class EvalSetSelection(BaseModel):
     Either way a `resume` log is always resumed, recovered first with the default disposition if it crashed: which logs to resume is the runner's decision, for example from a capture's `log` and `complete`.
     """
 
+    acp_transport: Literal["default", "definition"] | None = None
+    """Where the worker serves ACP (`None` is `"default"`).
+
+    `"default"`: on the default owner-only socket, whatever the definition passes as `acp_server`.
+
+    `"definition"`: on the transport the definition passes as `acp_server`, so a runner can reach the worker: a port or a `host:port`, bound without authentication, or a socket path. Two workers given the same one must not share a network namespace (for a port) or a filesystem (for a path). A definition that passes none still gets the default socket. For an `inspect eval-set` definition, `INSPECT_EVAL_ACP_SERVER` in the worker's environment sets it.
+    """
+
 
 # The version each optional field was introduced in. A document may not use a
 # field newer than the version it declares: the declaration is what an older
@@ -254,6 +271,7 @@ _FIELD_MIN_VERSION: dict[str, int] = {
     "scanners": 7,
     "empty_attempt": 8,
     "completion": _FORK_COMPLETION_VERSION,
+    "acp_transport": _FORK_ACP_TRANSPORT_VERSION,
 }
 
 # the same rule for fields of a *task* entry. It needs its own dict rather than
