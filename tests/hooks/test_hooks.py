@@ -23,7 +23,7 @@ from inspect_ai._util.environ import environ_var
 from inspect_ai._util.error import PrerequisiteError
 from inspect_ai._util.registry import _registry, registry_info, registry_lookup
 from inspect_ai.dataset._dataset import Sample
-from inspect_ai.event import InfoEvent, TimelineEvent, timeline_build
+from inspect_ai.event import InfoEvent, ModelEvent, TimelineEvent, timeline_build
 from inspect_ai.hooks._hooks import (
     ApiKeyOverride,
     BeforeModelGenerate,
@@ -299,6 +299,30 @@ def test_can_subscribe_to_events_with_multiple_hooks(
         assert len(h.sample_end_events) == 1
         assert len(h.model_usage_events) == 1
         assert len(h.before_model_generate_events) == 1
+
+
+def test_model_usage_hook_identifies_each_calls_model_event(
+    mock_hooks: MockHooks,
+) -> None:
+    @solver
+    def two_calls() -> Solver:
+        async def solve(state: TaskState, generate: Generate) -> TaskState:
+            state = await generate(state)
+            return await generate(state)
+
+        return solve
+
+    log = eval(
+        Task(dataset=[Sample("sample_1")], solver=two_calls()),
+        model="mockllm/model",
+    )[0]
+
+    assert log.samples
+    model_events = [
+        event.uuid for event in log.samples[0].events if isinstance(event, ModelEvent)
+    ]
+    assert len(model_events) == 2
+    assert [event.event_id for event in mock_hooks.model_usage_events] == model_events
 
 
 def test_model_retry_hook(mock_hooks: MockHooks) -> None:

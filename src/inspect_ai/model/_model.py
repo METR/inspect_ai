@@ -2203,11 +2203,13 @@ class Model:
                 # send telemetry to hooks. The call that reaches the spend cap
                 # has already cancelled its own task: shield the hooks so they
                 # still hear about it, and the cache write below still runs.
+                assert isinstance(event, ModelEvent)
                 with anyio.CancelScope(shield=spend_cap_reached()):
                     await emit_model_usage(
                         model_name=str(self),
                         usage=output.usage,
                         call_duration=output.time,
+                        event_id=event.uuid,
                     )
                     await send_telemetry_legacy(
                         "model_usage",
