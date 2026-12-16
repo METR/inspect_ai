@@ -5494,6 +5494,7 @@ _PAUSED_TURNS: dict[str, list[list[dict[str, Any]]]] = {
             _command(2),
         ],
     ],
+    # a repeated id keeps no position, so the join must skip it
     "repeated_tool_use_id": [
         [_thinking(1), _search(1), _search_result(1)],
         [_thinking(2), _command(1), _command(1)],

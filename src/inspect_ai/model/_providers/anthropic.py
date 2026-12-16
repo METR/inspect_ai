@@ -3995,7 +3995,8 @@ class _AssistantInternal:
     latest assistant message cannot be modified" (Claude 4+ interleaves thinking
     with client tool calls in a single turn). Keyed by tool use id (like
     `tool_call_internal_names`) so it survives the agent bridge and log
-    round-trip."""
+    round-trip. `_perform_request_and_continuations` shifts it when it joins a
+    paused turn's responses into one message."""
     client_tool_call_functions: dict[str, str] = field(default_factory=dict)
     """The function each tool use id's internal name and position were recorded
     for, keyed by tool use id.
