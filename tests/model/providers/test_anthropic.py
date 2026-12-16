@@ -5450,6 +5450,122 @@ async def test_anthropic_collapsed_message_ignores_recorded_positions() -> None:
     assert order[0] == "text", order
 
 
+def _thinking(n: int) -> dict[str, Any]:
+    return {"type": "thinking", "thinking": "", "signature": f"sig{n}"}
+
+
+def _search(n: int) -> dict[str, Any]:
+    return {
+        "type": "server_tool_use",
+        "id": f"srvtoolu_{n}",
+        "name": "web_search",
+        "input": {"query": "inspect ai"},
+    }
+
+
+def _search_result(n: int) -> dict[str, Any]:
+    return {
+        "type": "web_search_tool_result",
+        "tool_use_id": f"srvtoolu_{n}",
+        "content": [],
+    }
+
+
+def _command(n: int) -> dict[str, Any]:
+    return {
+        "type": "tool_use",
+        "id": f"toolu_{n}",
+        "name": "run_command",
+        "input": {"command": "ls"},
+    }
+
+
+# a paused response can end with a search that has not run; its result opens the next
+_PAUSED_TURNS: dict[str, list[list[dict[str, Any]]]] = {
+    "paused_twice": [
+        [_thinking(1), _search(1), _search_result(1), _search(2)],
+        [_search_result(2), _thinking(2), _search(3), _search(4)],
+        [
+            _search_result(3),
+            _search_result(4),
+            _thinking(3),
+            _command(1),
+            _thinking(4),
+            _command(2),
+        ],
+    ],
+    # a repeated id keeps no position, so the join must skip it
+    "repeated_tool_use_id": [
+        [_thinking(1), _search(1), _search_result(1)],
+        [_thinking(2), _command(1), _command(1)],
+    ],
+}
+
+
+@pytest.mark.parametrize("case", list(_PAUSED_TURNS))
+async def test_anthropic_client_tool_calls_after_pause_turn_replay_in_wire_order(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A paused turn's client tool calls replay after the content that preceded them."""
+    from anthropic.types import Message
+
+    from inspect_ai.model._providers.anthropic import (
+        init_sample_anthropic_assistant_internal,
+    )
+
+    def response(content: list[dict[str, Any]], stop_reason: str) -> Message:
+        return Message.model_validate(
+            {
+                "id": "msg_x",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-4-8",
+                "content": content,
+                "stop_reason": stop_reason,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        )
+
+    # an earlier turn, whose calls must stay where they are
+    earlier = [_thinking(8), _command(8), _thinking(9), _command(9)]
+    paused = _PAUSED_TURNS[case]
+    create = AsyncMock(
+        side_effect=[
+            response(earlier, "tool_use"),
+            *[response(content, "pause_turn") for content in paused[:-1]],
+            response(paused[-1], "tool_use"),
+            response([{"type": "text", "text": "Done."}], "end_turn"),
+        ]
+    )
+    api = AnthropicAPI(model_name="claude-opus-4-8", api_key="test-key")
+    monkeypatch.setattr(api.client.messages, "create", create)
+    tools = [ToolInfo(name="run_command", description="Run a shell command.")]
+    config = GenerateConfig()
+
+    init_sample_anthropic_assistant_internal()
+    messages: list[ChatMessage] = [ChatMessageUser(content="go")]
+    for _ in range(2):
+        output = (await api.generate(messages, tools, "auto", config))[0]
+        assert isinstance(output, ModelOutput)
+        messages.append(output.message)
+        messages.extend(
+            ChatMessageTool(content="ok", tool_call_id=call.id, function=call.function)
+            for call in output.message.tool_calls or []
+        )
+    await api.generate(messages, tools, "auto", config)
+
+    def key(block: Any) -> tuple[str, str | None]:
+        return block["type"], (
+            block.get("id") or block.get("tool_use_id") or block.get("signature")
+        )
+
+    sent = create.call_args.kwargs["messages"]
+    assert [[key(block) for block in sent[index]["content"]] for index in (1, 3)] == [
+        [key(block) for block in earlier],
+        [key(block) for content in paused for block in content],
+    ]
+
+
 @pytest.mark.anyio
 async def test_reasoning_tokens_use_reported_thinking_tokens() -> None:
     """Prefer the API's own thinking-token count over re-counting the text.
