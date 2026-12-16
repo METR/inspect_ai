@@ -1549,6 +1549,12 @@ class AnthropicAPI(ModelAPI):
             tail_content = _content_list(tail_model_output.message.content)
             tail_model_output.message.content = head_content + tail_content
 
+            # the tail's client tool call positions count its own content only
+            positions = assistant_internal().client_tool_call_positions
+            for tool_call in tail_model_output.message.tool_calls or []:
+                if tool_call.id in positions:
+                    positions[tool_call.id] += len(head_content)
+
             # server tool spans were recorded under the head and tail message
             # ids -- the merged content above lives on the tail message so
             # re-key the head message's spans under the tail message id
