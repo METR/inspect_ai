@@ -1476,3 +1476,45 @@ async def test_openai_file_batcher_sends_each_header_set_separately() -> None:
         call.kwargs["extra_headers"] for call in client.batches.create.call_args_list
     ]
     assert sorted(create_headers, key=str) == [{"x-org": "a"}, {"x-org": "b"}]
+
+
+def test_openai_batch_line_lifts_extra_body_to_the_body_root() -> None:
+    """The OpenAI SDK merges `extra_body` into the body root; a batch line misses it.
+
+    Left nested, a field the SDK has no parameter for (`access_programs`) reaches
+    the API under a key it does not know, and the request is served without it.
+    """
+    from unittest.mock import MagicMock
+
+    from openai.types.responses import Response
+
+    from inspect_ai.model._providers._openai_batch import OpenAIBatcher
+
+    batcher: OpenAIBatcher[Response] = OpenAIBatcher(
+        MagicMock(),
+        BatchConfig(),
+        model_retry_config(
+            "test", 3, None, lambda e: True, lambda ex: None, lambda m, s: None
+        ),
+        Response,
+        endpoint="/v1/responses",
+    )
+    send_stream, _ = anyio.create_memory_object_stream[Response | Exception](1)
+
+    line = batcher._jsonl_line_for_request(
+        BatchRequest[Response](
+            request={
+                "model": "gpt-5",
+                "input": "hi",
+                "extra_body": {"access_programs": {"cyber": "daybreak_red"}},
+            },
+            result_stream=send_stream,
+        ),
+        "custom-id",
+    )
+
+    assert line["body"] == {
+        "model": "gpt-5",
+        "input": "hi",
+        "access_programs": {"cyber": "daybreak_red"},
+    }
