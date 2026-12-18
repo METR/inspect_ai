@@ -243,7 +243,9 @@ async def generate_responses(
             request["stream"] = True
         raw_extra_body = _raw_extra_body(extra_body or {}, request)
         if raw_extra_body:
-            request["extra_body"] = raw_extra_body
+            # merged, not assigned: `completion_params_responses` may already have
+            # put a passthrough field here, and assigning would drop it silently
+            request["extra_body"] = {**request.get("extra_body", {}), **raw_extra_body}
 
         model_call = set_active_model_event_call(
             request=request,

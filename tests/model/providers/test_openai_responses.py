@@ -382,6 +382,7 @@ async def _generate_responses_with_mock(
     config: GenerateConfig = GenerateConfig(),
     background: bool | None = None,
     capture_request: dict | None = None,
+    extra_body: dict[str, Any] | None = None,
 ):
     """Run generate_responses() against a mocked client returning mock_response."""
     from unittest.mock import AsyncMock, MagicMock
@@ -421,6 +422,7 @@ async def _generate_responses_with_mock(
         synthesize_phase=False,
         model_info=model_info,
         batcher=None,
+        extra_body=extra_body,
     )
     if capture_request is not None:
         capture_request.update(client.responses.create.call_args.kwargs)
@@ -1484,6 +1486,30 @@ def test_completion_params_sends_access_programs_via_extra_body():
     # raise TypeError rather than reach the request
     assert params["extra_body"]["access_programs"] == {"cyber": "daybreak_red"}
     assert "access_programs" not in params
+
+
+async def test_access_programs_survive_a_providers_raw_extra_body() -> None:
+    """A provider's raw `extra_body` is merged into the request's, not assigned over it.
+
+    `completion_params_responses` has already put `access_programs` in the
+    request's `extra_body` (the SDK has no parameter for it). Replacing that dict
+    with the provider's raw fields sends a request naming no access program,
+    which the API serves with the standard model.
+    """
+    # the shape an OpenAI-compatible provider sends: the eval's whole extra_body,
+    # of which the request itself already reads `access_programs`
+    extra_body: dict[str, Any] = {
+        "access_programs": {"cyber": "daybreak_red"},
+        "search_mode": "academic",
+    }
+    request: dict = {}
+    await _generate_responses_with_mock(
+        _completed_mock_response(),
+        config=GenerateConfig(extra_body=extra_body),
+        extra_body=extra_body,
+        capture_request=request,
+    )
+    assert request["extra_body"] == extra_body
 
 
 def test_image_generation_round_trip():
