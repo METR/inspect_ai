@@ -497,6 +497,11 @@ _GENERATE_CONFIG_REASONING_FIELDS = frozenset(
 _REQUEST_EXTRA_BODY_FIELDS = frozenset(["background", "reasoning"])
 
 
+# Allowlisted fields the Responses SDK has no named parameter for: passing one
+# as a keyword argument raises TypeError, so they ride in its `extra_body`.
+_PASSTHROUGH_BODY_FIELDS = frozenset(["access_programs"])
+
+
 def _raw_extra_body(
     extra_body: dict[str, Any], request: dict[str, Any]
 ) -> dict[str, Any]:
@@ -689,7 +694,12 @@ def completion_params_responses(
     if config.extra_body is not None:
         for field in responses_extra_body_fields():
             if field in config.extra_body and field not in params:
-                params[field] = config.extra_body[field]
+                if field in _PASSTHROUGH_BODY_FIELDS:
+                    params.setdefault("extra_body", {})[field] = config.extra_body[
+                        field
+                    ]
+                else:
+                    params[field] = config.extra_body[field]
 
     # remove metadata if store is true
     if responses_store is True:

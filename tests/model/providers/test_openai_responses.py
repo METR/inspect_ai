@@ -1457,6 +1457,35 @@ def test_completion_params_no_error_when_computer_tool_and_store_true():
     assert "store" not in params or params["store"] is not False
 
 
+def test_completion_params_sends_access_programs_via_extra_body():
+    from openai._types import NOT_GIVEN
+
+    from inspect_ai.model._generate_config import GenerateConfig
+    from inspect_ai.model._providers.openai_responses import (
+        completion_params_responses,
+    )
+
+    params = completion_params_responses(
+        "gpt-5",
+        model_info=ModelInfo(),
+        config=GenerateConfig(
+            extra_body={"access_programs": {"cyber": "daybreak_red"}}
+        ),
+        service_tier=None,
+        prompt_cache_key=NOT_GIVEN,
+        prompt_cache_retention=NOT_GIVEN,
+        safety_identifier=NOT_GIVEN,
+        responses_store=None,
+        tools=False,
+        tool_params=[],
+        has_computer_tool=False,
+    )
+    # the SDK has no `access_programs` parameter, so sending it as one would
+    # raise TypeError rather than reach the request
+    assert params["extra_body"]["access_programs"] == {"cyber": "daybreak_red"}
+    assert "access_programs" not in params
+
+
 def test_image_generation_round_trip():
     """Test that an image generation call round-trips through assistant message → input items."""
     from openai.types.responses.response_output_item import ImageGenerationCall
