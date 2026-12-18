@@ -6,8 +6,9 @@ access through the model provider even when its sandbox has no network egress, s
 In-process `agent_bridge()` stays permissive: that scaffold already runs with the
 host's network and filesystem, so there is no boundary to defend.
 
-Request fields that change billing, provider-side storage or context truncation,
-and the options of declared provider tools, are the eval's on both bridges.
+Request fields that change billing, provider-side storage, context truncation or
+which safeguards apply, and the options of declared provider tools, are the eval's
+on both bridges.
 """
 
 from typing import Any, Awaitable, Callable, Iterator, cast
@@ -437,6 +438,7 @@ EVAL_GOVERNED_RESPONSES_FIELDS: dict[str, Any] = {
     "service_tier": "priority",
     "store": True,
     "truncation": "auto",
+    "access_programs": {"cyber": "daybreak_red"},
 }
 FORWARDED_RESPONSES_FIELDS: dict[str, Any] = {
     "metadata": {"run": "1"},
@@ -491,7 +493,7 @@ def warned_fields(warnings: list[str]) -> list[str]:
     return [
         field
         for warning in warnings
-        for field in ("service_tier", "store", "truncation")
+        for field in ("service_tier", "store", "truncation", "access_programs")
         if f"agent's {field}=" in warning
     ]
 
@@ -519,6 +521,31 @@ async def test_responses_settings_follow_eval(
         EVAL_GOVERNED_RESPONSES_FIELDS
     )
     assert "the eval's configuration governs service_tier" in bridge_warnings[0]
+
+
+@BOTH_BRIDGES
+async def test_agent_cannot_select_its_own_access_program(
+    make_bridge: BridgeFactory,
+    bridge_warnings: list[str],
+) -> None:
+    """An access program named by the agent is dropped before the provider sees it.
+
+    The eval's model names none, so forwarding the field would let an agent under
+    evaluation pick the reduced-safeguard model it asked for.
+    """
+    captured: list[GenerateConfig] = []
+    bridge = make_bridge(filter=capture_config(captured))
+
+    await inspect_responses_api_request(
+        responses_request(access_programs={"cyber": "daybreak_red"}),
+        None,
+        None,
+        None,
+        bridge,
+    )
+
+    assert captured[0].extra_body is None
+    assert warned_fields(bridge_warnings) == ["access_programs"]
 
 
 @BOTH_BRIDGES

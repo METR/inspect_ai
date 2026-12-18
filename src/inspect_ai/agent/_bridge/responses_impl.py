@@ -497,6 +497,9 @@ def _eval_request_settings(model: Model, has_computer_use: bool) -> dict[str, An
         "service_tier": service_tier,
         "store": store is True or (has_computer_use and store is None),
         "truncation": extra_body.get("truncation", "disabled"),
+        # an agent that named its own access program would be choosing which
+        # safeguards apply to it; None means the eval named none, so none is sent
+        "access_programs": extra_body.get("access_programs"),
     }
 
 

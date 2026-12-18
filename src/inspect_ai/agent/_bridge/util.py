@@ -707,14 +707,14 @@ def withhold_client_request_settings(
 ) -> None:
     """Remove the request fields the eval's configuration governs (in place).
 
-    These fields change billing, provider-side storage or context truncation, so
-    they are the eval author's decision, not the bridged agent's. `eval_values`
-    maps each such field of the client's API to the value the eval's
-    configuration gives it. The
-    fields are removed from `config.extra_body`, so the eval's `GenerateConfig` or
-    the provider's model args govern them. A client value that differs from the
-    eval's is logged once per field per bridge, since the client cannot otherwise
-    tell that it was ignored.
+    These fields change billing, provider-side storage, context truncation or
+    which safeguards apply, so they are the eval author's decision, not the
+    bridged agent's. `eval_values` maps each such field of the client's API to
+    the value the eval's configuration gives it. The fields are removed from
+    `config.extra_body`, so the eval's `GenerateConfig` or the provider's model
+    args govern them. A client value that differs from the eval's is logged once
+    per field per bridge, since the client cannot otherwise tell that it was
+    ignored.
     """
     if config.extra_body is None:
         return
