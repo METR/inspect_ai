@@ -602,6 +602,7 @@ def responses_extra_body_fields() -> list[str]:
         "safety_identifier",
         "truncation",
         "store",
+        "access_programs",
     ]
 
 

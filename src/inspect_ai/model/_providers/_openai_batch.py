@@ -57,11 +57,19 @@ class OpenAIBatcher(FileBatcher[ResponseT, CompletedBatchInfo], Generic[Response
         self, request: BatchRequest[ResponseT], custom_id: str
     ) -> dict[str, pydantic.JsonValue]:
         """Format request as OpenAI JSONL entry."""
+        body = {k: v for k, v in request.request.items() if v is not NOT_GIVEN}
+        # the SDK merges `extra_body` into the body root and a batch line never
+        # goes through it; left nested, its fields reach the API under a key the
+        # API does not know, which it ignores. Merged as the SDK does, extra wins.
+        extra_body = body.get("extra_body")
+        if isinstance(extra_body, dict):
+            del body["extra_body"]
+            body = {**body, **extra_body}
         return {
             "custom_id": custom_id,
             "method": "POST",
             "url": self.endpoint,
-            "body": {k: v for k, v in request.request.items() if v is not NOT_GIVEN},
+            "body": body,
         }
 
     @override
