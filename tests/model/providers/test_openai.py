@@ -40,6 +40,7 @@ from inspect_ai.model._internal import (
 )
 from inspect_ai.model._openai import openai_completion_params
 from inspect_ai.model._openai_responses import openai_responses_inputs
+from inspect_ai.model._providers.util.hooks import HttpxHooks
 from inspect_ai.tool import ToolFunction, computer, tool
 
 
@@ -239,6 +240,61 @@ async def test_openai_compact_unavailable_endpoint_records_failed_call() -> None
     (event,) = [e for e in transcript().events if isinstance(e, ModelEvent)]
     assert event.error is not None
     assert event.call is not None and event.call.error
+
+
+async def test_openai_count_tokens_and_compact_send_extra_headers() -> None:
+    """`extra_headers` reach both requests, and the log redacts credentials."""
+    sent: dict[str, httpx2.Headers] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        sent[request.url.path] = request.headers
+        if request.url.path.endswith("/input_tokens"):
+            body: dict[str, Any] = {
+                "object": "response.input_tokens",
+                "input_tokens": 42,
+            }
+        else:
+            body = {
+                "id": "resp_1",
+                "object": "response.compaction",
+                "created_at": 0,
+                "output": [
+                    {"id": "cmp_1", "type": "compaction", "encrypted_content": "enc"}
+                ],
+                "usage": {"input_tokens": 10, "output_tokens": 1, "total_tokens": 11},
+            }
+        return httpx2.Response(200, json=body, request=request)
+
+    init_transcript(Transcript())
+    http_client = DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler))
+    async with get_model(
+        "openai/test",
+        config=GenerateConfig(extra_headers={"X-Model": "a", "X-Api-Key": "secret"}),
+        api_key="test",
+        base_url="http://test/v1",
+        http_client=http_client,
+        responses_api=True,
+        memoize=False,
+    ) as model:
+        messages: list[ChatMessage] = [ChatMessageUser(content="hello")]
+        await model.count_tokens(
+            messages, GenerateConfig(extra_headers={"X-Call": "b"})
+        )
+        await model.compact(messages, [])
+
+    count = sent["/v1/responses/input_tokens"]
+    compact = sent["/v1/responses/compact"]
+    assert count["X-Call"] == "b"
+    assert (compact["X-Model"], compact["X-Api-Key"]) == ("a", "secret")
+    # Inspect's own request id is still sent
+    assert compact[HttpxHooks.REQUEST_ID_HEADER]
+
+    (event,) = [e for e in transcript().events if isinstance(e, ModelEvent)]
+    assert event.call is not None
+    logged = event.call.request["extra_headers"]
+    assert isinstance(logged, dict)
+    assert logged["X-Model"] == "a"
+    assert "secret" not in event.model_dump_json()
 
 
 async def test_openai_native_compaction_is_not_a_conversation_turn() -> None:
