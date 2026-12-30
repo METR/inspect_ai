@@ -471,6 +471,7 @@ class OpenAIAPI(ModelAPI):
             # not exist in earlier versions.
             input=cast(Any, padded_items),
             reasoning=self._get_reasoning_params_for_config(config),
+            extra_headers=config.extra_headers if config is not None else None,
         )
 
         return response.input_tokens
@@ -920,7 +921,8 @@ class OpenAIAPI(ModelAPI):
             request: dict[str, Any] = dict(
                 model=self.api_model_name(),
                 input=input_params,
-                extra_headers={HttpxHooks.REQUEST_ID_HEADER: request_id},
+                extra_headers={HttpxHooks.REQUEST_ID_HEADER: request_id}
+                | (config.extra_headers or {}),
             )
             if instructions is not None:
                 request["instructions"] = instructions
